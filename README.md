@@ -189,6 +189,28 @@ Implement `MemorySystem` in `membench/adapters/base.py`: `reset`, `add`,
 `flush`, `search`. Keep the adapter thin. Anything clever added to one adapter
 has to be added to all of them or the numbers stop meaning anything.
 
+### Fidelis (local)
+
+Install the published server in a separate virtual environment with
+`pip install fidelis-memory==0.2.0`, and set `FIDELIS_BENCH_SERVER` to that
+virtual environment's `fidelis-server` executable. Set `FIDELIS_BENCH_DIR`
+to an existing disposable local scratch directory. `lsof` must be installed; these tracks currently support macOS and Linux,
+where it verifies that the spawned server owns its port. Windows is not
+supported by this adapter. Baseline search and ingest timing includes local
+bridge and HTTP overhead, but excludes the listener ownership check.
+Run `--systems fidelis` for the baseline: it uses the same `LocalEmbedder`
+and document/query prefixes as the other baseline systems through a local
+Ollama-protocol bridge. The server stores each dated turn verbatim; it makes
+no extraction calls. Each conversation uses a fresh loopback server, store,
+and queue, which are removed after use.
+
+The optional second row `--systems fidelis-recommended` uses Ollama's
+`nomic-embed-text` instead. Install and start [Ollama](https://ollama.com/),
+then pull the model with `ollama pull nomic-embed-text`. Its embedding model
+and host differ from the common baseline; do not label that row as baseline.
+Turns and queries are sent to the local embedding endpoint. Both tracks still
+need the benchmark's configured answering and judging model.
+
 ## Disclosure
 
 Where a vendor has paid for inclusion or supplied a hosted instance, it is

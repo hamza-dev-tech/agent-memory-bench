@@ -30,6 +30,12 @@ def build_system(name: str, cfg):
     if name == "goodmem-recommended":
         from membench.adapters.goodmem import GoodMemSystem
         return GoodMemSystem(cfg, track="recommended")
+    if name == "fidelis":
+        from membench.adapters.fidelis_adapter import FidelisSystem
+        return FidelisSystem(cfg)
+    if name == "fidelis-recommended":
+        from membench.adapters.fidelis_adapter import FidelisSystem
+        return FidelisSystem(cfg, track="recommended")
     if name == "mem0":
         from membench.adapters.mem0_adapter import Mem0System
         return Mem0System(cfg)
@@ -47,7 +53,8 @@ def build_system(name: str, cfg):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--systems", nargs="+", default=list(CONFIG.systems))
+    ap.add_argument("--systems", nargs="+", default=list(CONFIG.systems),
+                    help="systems to run; Fidelis options: fidelis, fidelis-recommended")
     ap.add_argument("--conversations", type=int, default=CONFIG.conversations)
     ap.add_argument("--probes", type=int, default=CONFIG.probes)
     ap.add_argument("--adversarial", type=int, default=CONFIG.adversarial_probes)
