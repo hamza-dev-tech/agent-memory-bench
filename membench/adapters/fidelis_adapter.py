@@ -2,8 +2,9 @@
 
 The baseline routes embeddings through the benchmark's shared LocalEmbedder;
 the optional recommended track uses local Ollama nomic-embed-text. The
-adapter checks the server listener with lsof before every HTTP request, outside
-the measured interval. Baseline latency includes the local bridge overhead.
+adapter checks the server listener with lsof before every HTTP request. The
+runner includes these checks in ingest time. Search timing excludes them.
+Baseline latency includes the local bridge overhead.
 """
 
 from __future__ import annotations
@@ -28,17 +29,23 @@ class FidelisSystem(MemorySystem):
     label = "Fidelis"
     track = "baseline"
     version = "0.2.0"
-    config_notes = "Fidelis 0.2.0 /store verbatim turns; Ollama nomic-embed-text; different embedding host and configuration from baseline; speaker and timestamp in turn text; other metadata ignored"
 
     def __init__(self, cfg, track="baseline"):
         self.track = track
         if track not in ("baseline", "recommended"):
             raise ValueError("Unknown Fidelis track")
         self.bridge = SharedOllamaEmbedServer(cfg) if track == "baseline" else None
-        self.config_notes = (
-            f"Fidelis 0.2.0 verbatim /store; shared {cfg.embed_model} embeddings via local bridge; speaker and timestamp in turn text; other metadata ignored; latency includes local bridge"
+        if self.bridge is None:
+            self.label = "Fidelis (recommended config)"
+        embeddings = (
+            f"shared {cfg.embed_model} via local bridge, including bridge latency"
             if self.bridge
-            else self.config_notes
+            else "Ollama nomic-embed-text, different host and configuration from baseline"
+        )
+        self.config_notes = (
+            f"Fidelis 0.2.0 verbatim turns, {embeddings}. Speaker and timestamp in turn "
+            "text, other metadata ignored. Ingest includes lsof ownership checks per turn "
+            "and at flush, limiting latency comparisons. Search excludes these checks."
         )
         self.process = None
         self.directory = None

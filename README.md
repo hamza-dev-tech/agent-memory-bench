@@ -194,10 +194,14 @@ has to be added to all of them or the numbers stop meaning anything.
 Install the published server in a separate virtual environment with
 `pip install fidelis-memory==0.2.0`, and set `FIDELIS_BENCH_SERVER` to that
 virtual environment's `fidelis-server` executable. Set `FIDELIS_BENCH_DIR`
-to an existing disposable local scratch directory. `lsof` must be installed; these tracks currently support macOS and Linux,
-where it verifies that the spawned server owns its port. Windows is not
-supported by this adapter. Baseline search and ingest timing includes local
-bridge and HTTP overhead, but excludes the listener ownership check.
+to an existing disposable local scratch directory. Both tracks require macOS
+or Linux with `lsof` to verify the server owns its listening port.
+
+The runner times the full ingest loop, including an ownership check per turn
+and at flush. This overhead limits direct ingest latency comparisons. Search
+timing starts after the check. Baseline timings include the local embedding
+bridge and HTTP overhead.
+
 Run `--systems fidelis` for the baseline: it uses the same `LocalEmbedder`
 and document/query prefixes as the other baseline systems through a local
 Ollama-protocol bridge. The server stores each dated turn verbatim; it makes
