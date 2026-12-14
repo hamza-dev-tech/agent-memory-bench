@@ -210,10 +210,25 @@ and queue, which are removed after use.
 
 The optional second row `--systems fidelis-recommended` uses Ollama's
 `nomic-embed-text` instead. Install and start [Ollama](https://ollama.com/),
-then pull the model with `ollama pull nomic-embed-text`. Its embedding model
-and host differ from the common baseline; do not label that row as baseline.
+then pull the model with `ollama pull nomic-embed-text`. Set
+`FIDELIS_BENCH_OLLAMA_PORT` if your loopback server uses a port other than
+11434. This only affects recommended runs. Their embedding model
+and host differ from the common baseline. Keep those rows separate.
 Turns and queries are sent to the local embedding endpoint. Both tracks still
 need the benchmark's configured answering and judging model.
+
+To evaluate the optional 0.3.0rc2 preview, install
+`fidelis-memory==0.3.0rc2` in another virtual environment. Point
+`FIDELIS_RC2_BENCH_SERVER` at its `fidelis-server` executable and use
+`--systems fidelisrc2 fidelisrc2-recommended` for the same two tracks.
+The separate system key keeps resumed probes apart from 0.2.0. Neither
+original command changes version.
+
+The preview indexes passages inside the server. Its shared bridge checks
+the same 512-token budget including prefixes and signals overflow so the
+server can split the input. Count this extra tokenization in latency.
+Both tracks return original turns to the unchanged reader. A match near
+the end of a long turn can still fall outside the reader's context budget.
 
 ## Disclosure
 

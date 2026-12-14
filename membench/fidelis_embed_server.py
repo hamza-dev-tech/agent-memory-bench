@@ -1,4 +1,4 @@
-"""Expose the harness embedder through the Ollama API Fidelis 0.2.0 uses.
+"""Expose the harness embedder through the Ollama API Fidelis uses.
 
 The runner makes one synchronous write or search at a time. The adapter marks
 that operation so this bridge can apply the same asymmetric prefixes as the
@@ -7,16 +7,19 @@ other baseline systems without changing the stored or returned conversation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .embeddings import LocalEmbedder
+from .embeddings import MAX_TOKENS, LocalEmbedder, _load
 
 
 class SharedOllamaEmbedServer:
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, strict=False):
+        self.strict = strict
+        self.cfg = cfg
         self.embedder = LocalEmbedder(cfg)
         self.model = "membench-shared"
         self.operation = None
@@ -27,6 +30,15 @@ class SharedOllamaEmbedServer:
     def start(self):
         self.embedder.warmup()
         bridge = self
+        tag = {"name": self.model, "model": self.model}
+        if self.strict:
+            tokenizer, model, _ = _load(self.cfg)
+            # Identity of this in-memory bridge, not an Ollama model artifact.
+            identity = [
+                self.cfg.embed_model, model.config._commit_hash, self.cfg.embed_dim,
+                self.cfg.embed_doc_prefix, self.cfg.embed_query_prefix, MAX_TOKENS,
+            ]
+            tag["digest"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -42,7 +54,7 @@ class SharedOllamaEmbedServer:
 
             def do_GET(self):
                 if self.path == "/api/tags":
-                    self.respond(200, {"models": [{"name": bridge.model, "model": bridge.model}]})
+                    self.respond(200, {"models": [tag]})
                 else:
                     self.respond(404, {"error": "unsupported route"})
 
@@ -61,6 +73,17 @@ class SharedOllamaEmbedServer:
                     texts = [value] if isinstance(value, str) else value
                     if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
                         raise ValueError("invalid embedding input")
+                    if bridge.strict and payload.get("truncate") is False:
+                        # Signal overflow to Fidelis before LocalEmbedder can
+                        # truncate. Only Fidelis chooses how to split a turn.
+                        prefix = (
+                            bridge.cfg.embed_doc_prefix if bridge.operation == "write"
+                            else bridge.cfg.embed_query_prefix
+                        )
+                        ids = tokenizer([prefix + t for t in texts], truncation=False)["input_ids"]
+                        if any(len(row) > MAX_TOKENS for row in ids):
+                            self.respond(400, {"error": "input exceeds the context length"})
+                            return
                     if bridge.operation == "write":
                         vectors = bridge.embedder.embed_documents(texts)
                     elif bridge.operation == "search":

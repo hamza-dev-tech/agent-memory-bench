@@ -1,4 +1,4 @@
-"""Fidelis 0.2.0: verbatim turns, isolated per-conversation stores.
+"""Fidelis 0.2.0 and opt-in 0.3.0rc2: verbatim turns, isolated per-conversation stores.
 
 The baseline routes embeddings through the benchmark's shared LocalEmbedder;
 the optional recommended track uses local Ollama nomic-embed-text. The
@@ -30,33 +30,50 @@ class FidelisSystem(MemorySystem):
     track = "baseline"
     version = "0.2.0"
 
-    def __init__(self, cfg, track="baseline"):
+    def __init__(self, cfg, track="baseline", *, preview=False):
         self.track = track
         if track not in ("baseline", "recommended"):
             raise ValueError("Unknown Fidelis track")
-        self.bridge = SharedOllamaEmbedServer(cfg) if track == "baseline" else None
+        self.preview = preview
+        if preview:
+            # Resume uses (system, track, probe), not the version string.
+            self.key = "fidelisrc2"
+            self.version = "0.3.0rc2"
+            self.label = "Fidelis 0.3.0rc2"
+        self.bridge = SharedOllamaEmbedServer(cfg, strict=preview) if track == "baseline" else None
         if self.bridge is None:
-            self.label = "Fidelis (recommended config)"
+            self.label += " (recommended config)"
         embeddings = (
             f"shared {cfg.embed_model} via local bridge, including bridge latency"
             if self.bridge
             else "Ollama nomic-embed-text, different host and configuration from baseline"
         )
         self.config_notes = (
-            f"Fidelis 0.2.0 verbatim turns, {embeddings}. Speaker and timestamp in turn "
+            f"Fidelis {self.version} verbatim turns, {embeddings}. Speaker and timestamp in turn "
             "text, other metadata ignored. Ingest includes lsof ownership checks per turn "
             "and at flush, limiting latency comparisons. Search excludes these checks."
         )
+        if preview:
+            self.config_notes += " Server-side passage indexing, full original turns returned."
+            if self.bridge:
+                self.config_notes += " Bridge checks the shared token limit before embedding."
         self.process = None
         self.directory = None
         self.user_key = None
 
     def setup(self):
-        self.server = Path(os.environ["FIDELIS_BENCH_SERVER"]).resolve(strict=True)
+        variable = "FIDELIS_RC2_BENCH_SERVER" if self.preview else "FIDELIS_BENCH_SERVER"
+        self.server = Path(os.environ[variable]).resolve(strict=True)
         self.root = Path(os.environ["FIDELIS_BENCH_DIR"]).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("FIDELIS_BENCH_DIR must be a directory")
-        self.embedding_url = self.bridge.start() if self.bridge else "http://127.0.0.1:11434"
+        if self.bridge:
+            self.embedding_url = self.bridge.start()
+        else:
+            port = int(os.environ.get("FIDELIS_BENCH_OLLAMA_PORT", "11434"))
+            if not 1 <= port <= 65535:
+                raise ValueError("FIDELIS_BENCH_OLLAMA_PORT must be between 1 and 65535")
+            self.embedding_url = f"http://127.0.0.1:{port}"
 
     def _verify_owner(self):
         if self.process is None or self.process.poll() is not None:
@@ -85,6 +102,20 @@ class FidelisSystem(MemorySystem):
     def _check(self, user_key):
         if self.user_key != user_key or self.process is None or self.process.poll() is not None:
             raise RuntimeError("Fidelis conversation is not active")
+
+    def _settled_health(self):
+        # Keep the bridge in query mode until the background search canary
+        # finishes. Never retry a measured search or write.
+        deadline = time.monotonic() + 30
+        while True:
+            health = self._request("/health")
+            if health.get("version") != self.version or health.get("queued") != 0:
+                raise RuntimeError("Unexpected Fidelis version or queued writes")
+            if not self.preview or not health.get("probe_refreshing"):
+                return health
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Fidelis readiness probe timed out")
+            time.sleep(0.1)
 
     def reset(self, run_key):
         self._stop_child()
@@ -130,19 +161,19 @@ class FidelisSystem(MemorySystem):
                 if self.process.poll() is not None:
                     raise RuntimeError("Fidelis server exited during startup")
                 try:
-                    health = self._request("/health")
-                    if health.get("version") != self.version or health.get("queued") != 0:
-                        raise RuntimeError("Unexpected Fidelis version or queued writes")
-                    with self._operation("search"):
-                        self._request("/query", {"text": "readiness", "limit": 1})
-                    health = self._request("/health")
-                    if health.get("status") != "ok" or health.get("count") != 0:
-                        raise RuntimeError("Fidelis store is not ready and empty")
-                    self.user_key = run_key
-                    return
-                except (OSError, ConnectionError):
+                    self._verify_owner()
+                    break
+                except ConnectionError:
                     time.sleep(0.1)
-            raise RuntimeError("Fidelis server did not start")
+            else:
+                raise RuntimeError("Fidelis server did not start")
+            with self._operation("search"):
+                self._settled_health()
+                self._request("/query", {"text": "readiness", "limit": 1})
+                health = self._settled_health()
+            if health.get("status") != "ok" or health.get("count") != 0:
+                raise RuntimeError("Fidelis store is not ready and empty")
+            self.user_key = run_key
         except BaseException:
             self._stop_child()
             raise
@@ -158,7 +189,11 @@ class FidelisSystem(MemorySystem):
 
     def flush(self, user_key):
         self._check(user_key)
-        if self._request("/health").get("queued") != 0:
+        if self.preview:
+            with self._operation("search"):
+                if self._settled_health().get("status") != "ok":
+                    raise RuntimeError("Fidelis is not ready after ingest")
+        elif self._request("/health").get("queued") != 0:
             raise RuntimeError("Fidelis has queued writes")
 
     def search(self, user_key, query, k):

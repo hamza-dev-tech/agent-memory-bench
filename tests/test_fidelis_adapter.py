@@ -1,4 +1,4 @@
-"""Optional local integration check against a disposable Fidelis 0.2.0 server."""
+"""Adapter tests and optional checks against disposable Fidelis servers."""
 
 import os
 
@@ -8,13 +8,13 @@ from membench.adapters.fidelis_adapter import FidelisSystem
 from membench.config import CONFIG
 
 
-@pytest.mark.skipif(
-    not os.environ.get("FIDELIS_BENCH_SERVER") or not os.environ.get("FIDELIS_BENCH_DIR"),
-    reason="requires a local Fidelis 0.2.0 server and task-owned scratch",
-)
+@pytest.mark.parametrize("preview", [False, True])
 @pytest.mark.parametrize("track", ["baseline", "recommended"])
-def test_conversation_isolation(track):
-    system = FidelisSystem(CONFIG, track=track)
+def test_conversation_isolation(track, preview):
+    variable = "FIDELIS_RC2_BENCH_SERVER" if preview else "FIDELIS_BENCH_SERVER"
+    if not os.environ.get(variable) or not os.environ.get("FIDELIS_BENCH_DIR"):
+        pytest.skip(f"requires {variable} and task-owned scratch")
+    system = FidelisSystem(CONFIG, track=track, preview=preview)
     system.setup()
     try:
         system.reset("first")
@@ -169,3 +169,76 @@ def test_baseline_real_server_embeds_verbatim_inputs(monkeypatch):
         assert calls == [("document", [text]), ("query", "What is the project fruit?")]
     finally:
         system.teardown()
+
+
+def test_preview_has_separate_resume_keys_and_pins():
+    from scripts.run import build_system
+
+    rows = [build_system(name, CONFIG) for name in (
+        "fidelis", "fidelis-recommended", "fidelisrc2", "fidelisrc2-recommended",
+    )]
+    assert [(s.key, s.track, s.version) for s in rows] == [
+        ("fidelis", "baseline", "0.2.0"),
+        ("fidelis", "recommended", "0.2.0"),
+        ("fidelisrc2", "baseline", "0.3.0rc2"),
+        ("fidelisrc2", "recommended", "0.3.0rc2"),
+    ]
+    assert len({s.label for s in rows}) == 4
+
+
+def test_preview_waits_only_for_pending_health(monkeypatch):
+    system = FidelisSystem(CONFIG, track="recommended", preview=True)
+    ready = dict(version=system.version, queued=0, status="ok", count=0)
+    replies = iter([
+        dict(ready, status="degraded", probe_refreshing=True, count=-1), ready,
+        dict(ready, queued=1, probe_refreshing=True), dict(ready, version="0.2.0"),
+    ])
+    monkeypatch.setattr(system, "_request", lambda path: next(replies))
+    assert system._settled_health() == ready
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="version or queued"):
+            system._settled_health()
+
+
+def test_preview_bridge_rejects_overflow_before_embedding(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    from membench import fidelis_embed_server as bridge
+
+    def tokenize(texts, truncation):
+        assert truncation is False
+        assert texts == [CONFIG.embed_doc_prefix + "long text"]
+        return {"input_ids": [[0] * (bridge.MAX_TOKENS + 1)]}
+
+    model = SimpleNamespace(config=SimpleNamespace(_commit_hash="test-revision"))
+    monkeypatch.setattr(bridge, "_load", lambda cfg: (tokenize, model, None))
+    server = bridge.SharedOllamaEmbedServer(CONFIG, strict=True)
+    monkeypatch.setattr(server.embedder, "warmup", lambda: None)
+    url = server.start()
+    try:
+        with urlopen(url + "/api/tags", timeout=5) as response:
+            assert len(json.load(response)["models"][0]["digest"]) == 64
+        body = {"input": ["long text"], "model": server.model, "truncate": False}
+        request = Request(url + "/api/embed", data=json.dumps(body).encode())
+        with server.during("write"), pytest.raises(HTTPError) as error:
+            urlopen(request, timeout=5)
+        assert error.value.code == 400
+        assert b"exceeds the context length" in error.value.read()
+    finally:
+        server.stop()
+
+
+def test_recommended_port_is_loopback_only(monkeypatch, tmp_path):
+    monkeypatch.setenv("FIDELIS_BENCH_DIR", str(tmp_path))
+    monkeypatch.setenv("FIDELIS_RC2_BENCH_SERVER", str(tmp_path))
+    system = FidelisSystem(CONFIG, track="recommended", preview=True)
+    for port in ("0", "65536", "11434/extra", "remote.example:11434"):
+        monkeypatch.setenv("FIDELIS_BENCH_OLLAMA_PORT", port)
+        with pytest.raises(ValueError):
+            system.setup()
+    monkeypatch.setenv("FIDELIS_BENCH_OLLAMA_PORT", "12345")
+    system.setup()
+    assert system.embedding_url == "http://127.0.0.1:12345"
