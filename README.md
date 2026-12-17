@@ -14,7 +14,7 @@ model, and grades the answer. Measured that way, the best scored 57.6%.
 - **A workload you can prove is identical.** `python scripts/reproduce.py --check` confirms offline that you are grading the same 120 probes on the same data.
 - **Every probe on the record.** Question, gold answer, the system's answer, the verdict and the judge's reason, one line each in `probes.jsonl`.
 - **Two graders.** A string match and an LLM judge score every answer, and every disagreement goes to `review.csv` for a human.
-- **Five systems wired in.** Mem0, Letta, LangMem, Zep / Graphiti and GoodMem, and adding another is [six methods](docs/ADDING_A_SYSTEM.md).
+- **Five systems in the published run.** Mem0, Letta, LangMem, Zep / Graphiti and GoodMem, and adding another is [six methods](docs/ADDING_A_SYSTEM.md).
 - **Never quietly stale.** A weekly check opens an issue when a measured system ships a newer release.
 
 The point is not to crown a winner. It is that anyone can rerun this and get
@@ -130,6 +130,27 @@ Output lands in `results/<run-id>/`:
 - `RESULTS.md` - the table.
 - `review.csv` - probes where the LLM judge and the string match disagreed.
   Read these by hand before publishing anything.
+
+### Optional zer0dex retrieval baseline
+
+To try the zer0dex server on the same workload, use Python 3.11 or 3.12
+and the harness dependencies above. These versions work in a separate
+environment if you want to keep the published Mem0 version installed.
+
+```bash
+pip install zer0dex==0.1.4 mem0ai==2.2.1 chromadb==1.5.9 langchain
+python -m pytest tests/test_zer0dex_adapter.py  # offline, fixture models
+```
+
+Run `python scripts/reproduce.py --systems zer0dex` to use the published
+workload and paid model endpoint.
+
+This runs the server's `/add` and `/query` handlers over a private socket
+pair. Each conversation gets a fresh Chroma store and Mem0 history. As in
+the Mem0 baseline, the shared model extracts facts and the shared local
+embedder runs without prefixes. Only hits above the server's default 0.3
+cutoff reach the answerer. No Ollama service or hand-written Markdown
+index is involved. The published table predates this adapter.
 
 ## Picking a model endpoint
 

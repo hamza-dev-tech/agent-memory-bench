@@ -39,6 +39,9 @@ def build_system(name: str, cfg):
     if name == "letta":
         from membench.adapters.letta_adapter import LettaSystem
         return LettaSystem(cfg)
+    if name == "zer0dex":
+        from membench.adapters.zer0dex_adapter import Zer0dexSystem
+        return Zer0dexSystem(cfg)
     if name in ("zep", "graphiti"):
         from membench.adapters.zep_adapter import ZepGraphitiSystem
         return ZepGraphitiSystem(cfg)
