@@ -77,6 +77,7 @@ class Zer0dexSystem(MemorySystem):
 
     def reset(self, run_key):
         self.teardown()
+        self._writes = self._stored = 0
         cfg = self.cfg
         with ExitStack() as stack:
             root = Path(stack.enter_context(TemporaryDirectory(prefix="zer0dex-")))
@@ -120,10 +121,20 @@ class Zer0dexSystem(MemorySystem):
         return response.result()
 
     def add(self, user_key, text, meta):
-        # /add finishes extraction and storage synchronously. No flush needed.
         with timed() as t:
-            self._post(user_key, "/add", {"text": text})
+            result = self._post(user_key, "/add", {"text": text})
+        self._writes += 1
+        self._stored += result["count"]
         return t[0]
+
+    def flush(self, user_key):
+        # /add is synchronous. A duplicate or greeting may yield nothing, but
+        # zero facts for a whole conversation can mean extraction silently failed.
+        if self._writes and not self._stored:
+            raise RuntimeError(
+                f"zer0dex stored no memories across {self._writes} writes. "
+                "Check the extraction response format before grading."
+            )
 
     def search(self, user_key, query, k):
         with timed() as t:

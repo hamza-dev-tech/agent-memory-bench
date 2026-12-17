@@ -149,8 +149,9 @@ This runs the server's `/add` and `/query` handlers over a private socket
 pair. Each conversation gets a fresh Chroma store and Mem0 history. As in
 the Mem0 baseline, the shared model extracts facts and the shared local
 embedder runs without prefixes. Only hits above the server's default 0.3
-cutoff reach the answerer. No Ollama service or hand-written Markdown
-index is involved. The published table predates this adapter.
+cutoff reach the answerer. If all writes in a conversation yield zero
+memories, the adapter stops before grading. No Ollama service or hand-written
+Markdown index is involved. The published table predates this adapter.
 
 ## Picking a model endpoint
 

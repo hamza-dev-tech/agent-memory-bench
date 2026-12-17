@@ -17,6 +17,7 @@ from membench import dataset, embeddings
 from membench.adapters import zer0dex_adapter
 from membench.adapters.base import Chunk
 from membench.config import Config
+from membench.metrics import load_log
 from membench.runner import Runner
 from scripts.reproduce import OPEN_SOURCE
 from scripts.run import build_system
@@ -43,7 +44,8 @@ def test_handler_contract(monkeypatch):
             requests.append((self.path, self.user_id, payload))
             if payload["text"] == "fail":
                 raise ValueError("extraction failed")
-            body = {"count": 0} if self.path == "/add" else {
+            count = 0 if payload["text"] == "duplicate" else 1
+            body = {"count": count} if self.path == "/add" else {
                 "memories": [{"text": "first", "score": 0.8}, {"text": "second", "score": 0.6}],
                 "answer": "ignore this",
             }
@@ -81,6 +83,13 @@ def test_handler_contract(monkeypatch):
             ("/query", "conv", {"text": "where?", "limit": 2}),
         ]
         assert found.chunks == [Chunk("first", 0.8), Chunk("second", 0.6)]
+        system.add("conv", "duplicate", {})
+        system.flush("conv")  # one unproductive turn is fine
+        system.reset("conv")
+        system.flush("conv")  # no writes yet
+        system.add("conv", "duplicate", {})
+        with pytest.raises(RuntimeError, match="no memories"):
+            system.flush("conv")
         with pytest.raises(ValueError, match="extraction failed"):
             system.add("conv", "fail", {})
         with pytest.raises(RuntimeError, match="reset"):
@@ -88,7 +97,7 @@ def test_handler_contract(monkeypatch):
     finally:
         system.teardown()
     assert not Path(config["history_db_path"]).parent.exists()
-    memory.from_config.return_value.close.assert_called_once()
+    assert memory.from_config.return_value.close.call_count == 2
 
 
 @pytest.fixture
@@ -125,9 +134,10 @@ def test_zer0dex_chroma_round_trip(monkeypatch, local_config):
         system.reset("same")
         with pytest.raises(RuntimeError, match="400"):
             system.add("same", "", {})
-        system.add("same", "[May 1] Anne: Atlas ships later this month", {})
+        for _ in range(2):
+            system.add("same", "[May 1] Anne: Atlas ships later this month", {})
         system.flush("same")
-        assert system.search("same", "When does Atlas ship?", 1).context == "Atlas ships in May"
+        assert system.search("same", "When does Atlas ship?", 2).context == "Atlas ships in May"
         assert not system.search("same", "What color is the car?", 1).chunks
         assert not system.search("same", "?", 1).chunks
         system.reset("same")
@@ -136,7 +146,8 @@ def test_zer0dex_chroma_round_trip(monkeypatch, local_config):
         system.teardown()
 
 
-def test_zer0dex_published_workload(monkeypatch, local_config, tmp_path):
+@pytest.mark.parametrize("field", ["memory", "facts"])
+def test_zer0dex_published_workload(monkeypatch, local_config, tmp_path, field):
     """Check traffic through the runner, without grading recall or calling a model."""
     from openai.resources.chat.completions import Completions
     from test_harness import FakeChat, FakeJudge
@@ -152,13 +163,24 @@ def test_zer0dex_published_workload(monkeypatch, local_config, tmp_path):
         turn = turns[len(calls)]
         assert turn in kwargs["messages"][-1]["content"]
         calls.append(turn)
-        content = json.dumps({"memory": [{"text": turn}]})
+        content = json.dumps({field: [{"text": turn}]})
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
     monkeypatch.setattr(Completions, "create", extract)
     log = tmp_path / "probes.jsonl"
-    result = Runner(cfg, FakeChat(), FakeJudge(), log).run_system(build_system("zer0dex", cfg), convs)
+    chat = FakeChat()
+    runner = Runner(cfg, chat, FakeJudge(), log)
+    system = build_system("zer0dex", cfg)
+    if field == "facts":
+        # Mem0 can accept the wrong extraction schema and return zero facts on every turn.
+        with pytest.raises(RuntimeError, match="no memories"):
+            runner.run_system(system, convs)
+        assert calls == turns and chat.calls == 0 and not load_log(log)[0]
+        return
+    result = runner.run_system(system, convs)
     assert calls == turns and result.ingest_turns == 419
     assert not result.errors and (result.probes, result.adversarial) == (120, 28)
+    probes, _, _ = load_log(log)
+    assert len(probes) == 120 and all(p.context_chars > 0 for p in probes)
     resumed = Runner(cfg, FakeChat(), FakeJudge(), log).run_system(build_system("zer0dex", cfg), convs)
     assert resumed.probes == 0
