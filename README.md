@@ -215,15 +215,18 @@ For a graded run with the published answering model, use
 resumed probes separate from earlier 0.2.0 and release candidate runs.
 Each conversation starts a fresh loopback server with a disposable store,
 queue and Mem0 state. The baseline uses the shared document and query
-prefixes through a local bridge. The bridge checks the 512-token limit
-and signals overflow so the server can index passages. Search returns
-whole turns, which may exceed the answering model's context budget.
+prefixes through a local bridge. A direct `LocalEmbedder` call truncates
+to 512 tokens. Fidelis requests `truncate=false`, so the bridge reports
+overflow at the same limit, including the prefix. The released server
+chooses the passages and retries shorter spans. Search returns whole
+turns, which may exceed the answering model's context budget.
 
 The optional `--systems fidelis030-recommended` row uses local Ollama's
 `nomic-embed-text` instead. Start [Ollama](https://ollama.com/), then run
 `ollama pull nomic-embed-text`. Set `FIDELIS_BENCH_OLLAMA_PORT` if the
-loopback port differs from 11434. Both turns and queries go to this
-endpoint on the recommended track only.
+loopback port differs from 11434. Only this track sends turns and queries
+to Ollama. Its row label identifies the exception to the report's shared
+embedding setup. See `results.json` for each track's configuration.
 
 The runner includes listener ownership checks per turn and at flush in
 ingest time. Search timing starts after the check. Baseline timings

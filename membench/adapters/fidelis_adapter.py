@@ -37,7 +37,7 @@ class FidelisSystem(MemorySystem):
             raise ValueError("Unknown Fidelis track")
         self.bridge = SharedOllamaEmbedServer(cfg) if track == "baseline" else None
         if self.bridge is None:
-            self.label += " (recommended config)"
+            self.label += " (alternate Ollama nomic-embed-text embeddings)"
         embeddings = (
             f"shared {cfg.embed_model} via local bridge, including bridge latency"
             if self.bridge
@@ -50,7 +50,10 @@ class FidelisSystem(MemorySystem):
         )
         self.config_notes += " Server-side passage indexing, full original turns returned."
         if self.bridge:
-            self.config_notes += " Bridge checks the shared token limit before embedding."
+            self.config_notes += (
+                " On truncate=false the bridge reports overflow at the shared token limit."
+                " Fidelis selects passages. Direct LocalEmbedder calls truncate instead."
+            )
         self.process = None
         self.directory = None
         self.user_key = None

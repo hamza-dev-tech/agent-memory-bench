@@ -203,14 +203,18 @@ def test_published_retrieval():
 
 
 def test_release_has_distinct_resume_keys_and_tracks():
+    from membench.config import Config
     from scripts.run import build_system
 
+    assert not any(key.startswith("fidelis") for key in Config().systems)
     rows = [build_system(name, CONFIG) for name in ("fidelis030", "fidelis030-recommended")]
     assert [(s.key, s.track, s.version) for s in rows] == [
         ("fidelis030", "baseline", "0.3.0"),
         ("fidelis030", "recommended", "0.3.0"),
     ]
     assert len({s.label for s in rows}) == 2
+    assert "truncate=false" in rows[0].config_notes
+    assert "Ollama nomic-embed-text" in rows[1].label
 
 
 def test_waits_only_for_pending_health(monkeypatch):
@@ -244,6 +248,13 @@ def test_bridge_rejects_overflow_before_embedding(monkeypatch):
     monkeypatch.setattr(bridge, "_load", lambda cfg: (tokenize, model, None))
     server = bridge.SharedOllamaEmbedServer(CONFIG)
     monkeypatch.setattr(server.embedder, "warmup", lambda: None)
+    calls = []
+
+    def embed_documents(texts):
+        calls.append(texts)
+        return [[1.0, 0.0]]
+
+    monkeypatch.setattr(server.embedder, "embed_documents", embed_documents)
     url = server.start()
     try:
         with urlopen(url + "/api/tags", timeout=5) as response:
@@ -254,6 +265,14 @@ def test_bridge_rejects_overflow_before_embedding(monkeypatch):
             urlopen(request, timeout=5)
         assert error.value.code == 400
         assert b"exceeds the context length" in error.value.read()
+        assert not calls
+
+        # Only a strict request should signal overflow back to Fidelis.
+        body["truncate"] = True
+        request = Request(url + "/api/embed", data=json.dumps(body).encode())
+        with server.during("write"), urlopen(request, timeout=5) as response:
+            assert json.load(response)["embeddings"] == [[1.0, 0.0]]
+        assert calls == [["long text"]]
     finally:
         server.stop()
 

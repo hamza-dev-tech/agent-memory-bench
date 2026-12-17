@@ -43,9 +43,6 @@ def write(cfg: Config, summaries: list[SystemSummary], dataset_info: dict, out_d
         if cut
         else ""
     )
-    system_notes = "\n".join(
-        f"- {s.label} ({s.track}; {s.version}): {s.config_notes}" for s in summaries
-    )
     md = f"""# Results
 
 Run `{cfg.run_id}`, {stamp}.
@@ -74,13 +71,12 @@ Run `{cfg.run_id}`, {stamp}.
 - Grading model: `{cfg.judge_model}`, also at temperature 0.
 - Endpoint: `{cfg.llm_base_url}`. Named because the same model id behaves differently
   across hosts, and a table that only says the model cannot be checked.
-- Extraction: GoodMem, Letta and Fidelis store turns without an extraction model.
-  Mem0, LangMem and Zep each run `{cfg.llm_model}` on every turn to decide
-  what is worth keeping.
-- Baseline embeddings: `{cfg.embed_model}`, run locally for the self-hosted baseline systems
-  and on GoodMem hosting. Recommended tracks may use different models or hosts;
-  see each system's configuration notes.
-{system_notes}
+- Extraction: GoodMem and Letta make no model calls while ingesting; they store the turn
+  and embed it. Mem0, LangMem and Zep each run `{cfg.llm_model}` on every turn to decide
+  what is worth keeping. So the answering model is shared, and the cost of a weak one is
+  not: it falls on those three and not on the other two.
+- Embeddings: `{cfg.embed_model}`, run locally for the self-hosted systems and on
+  the vendor's own hosting for GoodMem. Same model, different host.
 - Workload: {convs} LoCoMo {"conversation" if convs == 1 else "conversations"},
   {dataset_info.get('turns')} turns, {dataset_info.get('probes')} probes
   ({dataset_info.get('probes_by_category')}).
