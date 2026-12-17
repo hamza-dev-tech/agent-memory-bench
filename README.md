@@ -189,6 +189,50 @@ Implement `MemorySystem` in `membench/adapters/base.py`: `reset`, `add`,
 `flush`, `search`. Keep the adapter thin. Anything clever added to one adapter
 has to be added to all of them or the numbers stop meaning anything.
 
+### Fidelis (local)
+
+To check retrieval on the published workload without an API key, use
+Python 3.12 on macOS or Linux with `lsof`. From the repository root in a
+fresh harness environment, install the server in its own disposable venv.
+
+```bash
+python -m pip install httpx pytest torch 'transformers>=4.44,<5' einops
+python scripts/fetch_locomo.py
+export FIDELIS_BENCH_DIR="$(mktemp -d)"
+python -m venv "$FIDELIS_BENCH_DIR/server"
+"$FIDELIS_BENCH_DIR/server/bin/python" -m pip install 'fidelis-memory==0.3.0'
+export FIDELIS_BENCH_SERVER="$FIDELIS_BENCH_DIR/server/bin/fidelis-server"
+python -m pytest -s tests/test_fidelis_adapter.py::test_published_retrieval
+```
+
+The test verifies the dataset hash and probe selection, then stores the
+419 dated turns and checks that each of the 120 top-ten searches returns
+original turns. The shared `LocalEmbedder` downloads its weights on first
+use. The test skips answering and grading and writes no results table.
+
+For a graded run with the published answering model, use
+`python scripts/reproduce.py --systems fidelis030`. The system key keeps
+resumed probes separate from earlier 0.2.0 and release candidate runs.
+Each conversation starts a fresh loopback server with a disposable store,
+queue and Mem0 state. The baseline uses the shared document and query
+prefixes through a local bridge. A direct `LocalEmbedder` call truncates
+to 512 tokens. Fidelis requests `truncate=false`, so the bridge reports
+overflow at the same limit, including the prefix. The released server
+chooses the passages and retries shorter spans. Search returns whole
+turns, which may exceed the answering model's context budget.
+
+The optional `--systems fidelis030-recommended` row uses local Ollama's
+`nomic-embed-text` instead. Start [Ollama](https://ollama.com/), then run
+`ollama pull nomic-embed-text`. Set `FIDELIS_BENCH_OLLAMA_PORT` if the
+loopback port differs from 11434. Only this track sends turns and queries
+to Ollama. Its row label identifies the exception to the report's shared
+embedding setup. See `results.json` for each track's configuration.
+
+The runner includes listener ownership checks per turn and at flush in
+ingest time. Search timing starts after the check. Baseline timings
+include the bridge and token checks. Account for these costs when
+comparing latency.
+
 ## Disclosure
 
 Where a vendor has paid for inclusion or supplied a hosted instance, it is
