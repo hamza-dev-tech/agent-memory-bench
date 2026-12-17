@@ -191,44 +191,44 @@ has to be added to all of them or the numbers stop meaning anything.
 
 ### Fidelis (local)
 
-Install the published server in a separate virtual environment with
-`pip install fidelis-memory==0.2.0`, and set `FIDELIS_BENCH_SERVER` to that
-virtual environment's `fidelis-server` executable. Set `FIDELIS_BENCH_DIR`
-to an existing disposable local scratch directory. Both tracks require macOS
-or Linux with `lsof` to verify the server owns its listening port.
+To check retrieval on the published workload without an API key, use
+Python 3.12 on macOS or Linux with `lsof`. From the repository root in a
+fresh harness environment, install the server in its own disposable venv.
 
-The runner times the full ingest loop, including an ownership check per turn
-and at flush. This overhead limits direct ingest latency comparisons. Search
-timing starts after the check. Baseline timings include the local embedding
-bridge and HTTP overhead.
+```bash
+python -m pip install httpx pytest torch 'transformers>=4.44,<5' einops
+python scripts/fetch_locomo.py
+export FIDELIS_BENCH_DIR="$(mktemp -d)"
+python -m venv "$FIDELIS_BENCH_DIR/server"
+"$FIDELIS_BENCH_DIR/server/bin/python" -m pip install 'fidelis-memory==0.3.0'
+export FIDELIS_BENCH_SERVER="$FIDELIS_BENCH_DIR/server/bin/fidelis-server"
+python -m pytest -s tests/test_fidelis_adapter.py::test_published_retrieval
+```
 
-Run `--systems fidelis` for the baseline: it uses the same `LocalEmbedder`
-and document/query prefixes as the other baseline systems through a local
-Ollama-protocol bridge. The server stores each dated turn verbatim; it makes
-no extraction calls. Each conversation uses a fresh loopback server, store,
-and queue, which are removed after use.
+The test verifies the dataset hash and probe selection, then stores the
+419 dated turns and checks that each of the 120 top-ten searches returns
+original turns. The shared `LocalEmbedder` downloads its weights on first
+use. The test skips answering and grading and writes no results table.
 
-The optional second row `--systems fidelis-recommended` uses Ollama's
-`nomic-embed-text` instead. Install and start [Ollama](https://ollama.com/),
-then pull the model with `ollama pull nomic-embed-text`. Set
-`FIDELIS_BENCH_OLLAMA_PORT` if your loopback server uses a port other than
-11434. This only affects recommended runs. Their embedding model
-and host differ from the common baseline. Keep those rows separate.
-Turns and queries are sent to the local embedding endpoint. Both tracks still
-need the benchmark's configured answering and judging model.
+For a graded run with the published answering model, use
+`python scripts/reproduce.py --systems fidelis030`. The system key keeps
+resumed probes separate from earlier 0.2.0 and release candidate runs.
+Each conversation starts a fresh loopback server with a disposable store,
+queue and Mem0 state. The baseline uses the shared document and query
+prefixes through a local bridge. The bridge checks the 512-token limit
+and signals overflow so the server can index passages. Search returns
+whole turns, which may exceed the answering model's context budget.
 
-To evaluate the optional 0.3.0rc2 preview, install
-`fidelis-memory==0.3.0rc2` in another virtual environment. Point
-`FIDELIS_RC2_BENCH_SERVER` at its `fidelis-server` executable and use
-`--systems fidelisrc2 fidelisrc2-recommended` for the same two tracks.
-The separate system key keeps resumed probes apart from 0.2.0. Neither
-original command changes version.
+The optional `--systems fidelis030-recommended` row uses local Ollama's
+`nomic-embed-text` instead. Start [Ollama](https://ollama.com/), then run
+`ollama pull nomic-embed-text`. Set `FIDELIS_BENCH_OLLAMA_PORT` if the
+loopback port differs from 11434. Both turns and queries go to this
+endpoint on the recommended track only.
 
-The preview indexes passages inside the server. Its shared bridge checks
-the same 512-token budget including prefixes and signals overflow so the
-server can split the input. Count this extra tokenization in latency.
-Both tracks return original turns to the unchanged reader. A match near
-the end of a long turn can still fall outside the reader's context budget.
+The runner includes listener ownership checks per turn and at flush in
+ingest time. Search timing starts after the check. Baseline timings
+include the bridge and token checks. Account for these costs when
+comparing latency.
 
 ## Disclosure
 

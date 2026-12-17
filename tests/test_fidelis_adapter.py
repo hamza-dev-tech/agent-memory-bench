@@ -7,14 +7,16 @@ import pytest
 from membench.adapters.fidelis_adapter import FidelisSystem
 from membench.config import CONFIG
 
+real_server = pytest.mark.skipif(
+    not os.environ.get("FIDELIS_BENCH_SERVER") or not os.environ.get("FIDELIS_BENCH_DIR"),
+    reason="requires a local Fidelis 0.3.0 server and task-owned scratch",
+)
 
-@pytest.mark.parametrize("preview", [False, True])
+
+@real_server
 @pytest.mark.parametrize("track", ["baseline", "recommended"])
-def test_conversation_isolation(track, preview):
-    variable = "FIDELIS_RC2_BENCH_SERVER" if preview else "FIDELIS_BENCH_SERVER"
-    if not os.environ.get(variable) or not os.environ.get("FIDELIS_BENCH_DIR"):
-        pytest.skip(f"requires {variable} and task-owned scratch")
-    system = FidelisSystem(CONFIG, track=track, preview=preview)
+def test_conversation_isolation(track):
+    system = FidelisSystem(CONFIG, track=track)
     system.setup()
     try:
         system.reset("first")
@@ -34,6 +36,7 @@ def test_conversation_isolation(track, preview):
 
 def test_bridge_routes_write_and_search_to_the_shared_embedder(monkeypatch):
     import json
+    from types import SimpleNamespace
     from urllib.request import Request, urlopen
 
     from membench.fidelis_embed_server import SharedOllamaEmbedServer
@@ -54,6 +57,8 @@ def test_bridge_routes_write_and_search_to_the_shared_embedder(monkeypatch):
             return [0.0, 1.0]
 
     monkeypatch.setattr("membench.fidelis_embed_server.LocalEmbedder", FakeEmbedder)
+    model = SimpleNamespace(config=SimpleNamespace(_commit_hash="test-revision"))
+    monkeypatch.setattr("membench.fidelis_embed_server._load", lambda cfg: (None, model, None))
     server = SharedOllamaEmbedServer(CONFIG)
     url = server.start()
     try:
@@ -86,12 +91,15 @@ def test_queued_write_is_rejected(monkeypatch):
 
 
 def test_start_failure_cleans_disposable_directory(monkeypatch, tmp_path):
+    from pathlib import Path
+
     system = FidelisSystem(CONFIG, track="recommended")
     system.root = tmp_path
     system.server = tmp_path / "missing-server"
     system.embedding_url = "http://127.0.0.1:11434"
 
     def fail(*args, **kwargs):
+        assert Path(kwargs["env"]["MEM0_DIR"]) == kwargs["cwd"] / "mem0"
         raise FileNotFoundError("server missing")
 
     monkeypatch.setattr("membench.adapters.fidelis_adapter.subprocess.Popen", fail)
@@ -115,10 +123,7 @@ def test_request_refuses_another_process_listener(monkeypatch):
         system._request("/health")
 
 
-@pytest.mark.skipif(
-    not os.environ.get("FIDELIS_BENCH_SERVER") or not os.environ.get("FIDELIS_BENCH_DIR"),
-    reason="requires a local Fidelis 0.2.0 server and task-owned scratch",
-)
+@real_server
 def test_baseline_runner_with_fake_answerer(tmp_path):
     from test_harness import FakeChat, FakeJudge
 
@@ -139,10 +144,7 @@ def test_baseline_runner_with_fake_answerer(tmp_path):
     assert summary.track == "baseline"
 
 
-@pytest.mark.skipif(
-    not os.environ.get("FIDELIS_BENCH_SERVER") or not os.environ.get("FIDELIS_BENCH_DIR"),
-    reason="requires a local Fidelis 0.2.0 server and task-owned scratch",
-)
+@real_server
 def test_baseline_real_server_embeds_verbatim_inputs(monkeypatch):
     system = FidelisSystem(CONFIG)
     system.setup()
@@ -171,23 +173,48 @@ def test_baseline_real_server_embeds_verbatim_inputs(monkeypatch):
         system.teardown()
 
 
-def test_preview_has_separate_resume_keys_and_pins():
+@real_server
+def test_published_retrieval():
+    """Exercise the published queries without an answerer, judge or results log."""
+    from membench import dataset
+    from scripts.reproduce import check_workload
     from scripts.run import build_system
 
-    rows = [build_system(name, CONFIG) for name in (
-        "fidelis", "fidelis-recommended", "fidelisrc2", "fidelisrc2-recommended",
-    )]
+    assert check_workload()
+    (conversation,) = dataset.build(CONFIG.dataset_path, 1, 120, 28, CONFIG.seed)
+    assert len(conversation.turns) == 419 and len(conversation.probes) == 120
+    corpus = {turn.as_memory_text() for turn in conversation.turns}
+    system = build_system("fidelis030", CONFIG)
+    key = conversation.conversation_id
+    system.setup()
+    try:
+        system.reset(key)
+        for turn in conversation.turns:
+            system.add(key, turn.as_memory_text(), {})
+        system.flush(key)
+        for probe in conversation.probes:
+            found = system.search(key, probe.question, 10)
+            texts = {chunk.text for chunk in found.chunks}
+            assert len(texts) == len(found.chunks) == 10, probe.probe_id
+            assert texts <= corpus, probe.probe_id
+        print(f"{system.version}: 419 turns, 120 searches, 1,200 verbatim results. No grading.")
+    finally:
+        system.teardown()
+
+
+def test_release_has_distinct_resume_keys_and_tracks():
+    from scripts.run import build_system
+
+    rows = [build_system(name, CONFIG) for name in ("fidelis030", "fidelis030-recommended")]
     assert [(s.key, s.track, s.version) for s in rows] == [
-        ("fidelis", "baseline", "0.2.0"),
-        ("fidelis", "recommended", "0.2.0"),
-        ("fidelisrc2", "baseline", "0.3.0rc2"),
-        ("fidelisrc2", "recommended", "0.3.0rc2"),
+        ("fidelis030", "baseline", "0.3.0"),
+        ("fidelis030", "recommended", "0.3.0"),
     ]
-    assert len({s.label for s in rows}) == 4
+    assert len({s.label for s in rows}) == 2
 
 
-def test_preview_waits_only_for_pending_health(monkeypatch):
-    system = FidelisSystem(CONFIG, track="recommended", preview=True)
+def test_waits_only_for_pending_health(monkeypatch):
+    system = FidelisSystem(CONFIG, track="recommended")
     ready = dict(version=system.version, queued=0, status="ok", count=0)
     replies = iter([
         dict(ready, status="degraded", probe_refreshing=True, count=-1), ready,
@@ -200,7 +227,7 @@ def test_preview_waits_only_for_pending_health(monkeypatch):
             system._settled_health()
 
 
-def test_preview_bridge_rejects_overflow_before_embedding(monkeypatch):
+def test_bridge_rejects_overflow_before_embedding(monkeypatch):
     import json
     from types import SimpleNamespace
     from urllib.error import HTTPError
@@ -215,7 +242,7 @@ def test_preview_bridge_rejects_overflow_before_embedding(monkeypatch):
 
     model = SimpleNamespace(config=SimpleNamespace(_commit_hash="test-revision"))
     monkeypatch.setattr(bridge, "_load", lambda cfg: (tokenize, model, None))
-    server = bridge.SharedOllamaEmbedServer(CONFIG, strict=True)
+    server = bridge.SharedOllamaEmbedServer(CONFIG)
     monkeypatch.setattr(server.embedder, "warmup", lambda: None)
     url = server.start()
     try:
@@ -233,8 +260,8 @@ def test_preview_bridge_rejects_overflow_before_embedding(monkeypatch):
 
 def test_recommended_port_is_loopback_only(monkeypatch, tmp_path):
     monkeypatch.setenv("FIDELIS_BENCH_DIR", str(tmp_path))
-    monkeypatch.setenv("FIDELIS_RC2_BENCH_SERVER", str(tmp_path))
-    system = FidelisSystem(CONFIG, track="recommended", preview=True)
+    monkeypatch.setenv("FIDELIS_BENCH_SERVER", str(tmp_path))
+    system = FidelisSystem(CONFIG, track="recommended")
     for port in ("0", "65536", "11434/extra", "remote.example:11434"):
         monkeypatch.setenv("FIDELIS_BENCH_OLLAMA_PORT", port)
         with pytest.raises(ValueError):

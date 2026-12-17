@@ -17,8 +17,7 @@ from .embeddings import MAX_TOKENS, LocalEmbedder, _load
 
 
 class SharedOllamaEmbedServer:
-    def __init__(self, cfg, *, strict=False):
-        self.strict = strict
+    def __init__(self, cfg):
         self.cfg = cfg
         self.embedder = LocalEmbedder(cfg)
         self.model = "membench-shared"
@@ -31,14 +30,13 @@ class SharedOllamaEmbedServer:
         self.embedder.warmup()
         bridge = self
         tag = {"name": self.model, "model": self.model}
-        if self.strict:
-            tokenizer, model, _ = _load(self.cfg)
-            # Identity of this in-memory bridge, not an Ollama model artifact.
-            identity = [
-                self.cfg.embed_model, model.config._commit_hash, self.cfg.embed_dim,
-                self.cfg.embed_doc_prefix, self.cfg.embed_query_prefix, MAX_TOKENS,
-            ]
-            tag["digest"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        tokenizer, model, _ = _load(self.cfg)
+        # Identity of this in-memory bridge, not an Ollama model artifact.
+        identity = [
+            self.cfg.embed_model, model.config._commit_hash, self.cfg.embed_dim,
+            self.cfg.embed_doc_prefix, self.cfg.embed_query_prefix, MAX_TOKENS,
+        ]
+        tag["digest"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -73,7 +71,7 @@ class SharedOllamaEmbedServer:
                     texts = [value] if isinstance(value, str) else value
                     if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
                         raise ValueError("invalid embedding input")
-                    if bridge.strict and payload.get("truncate") is False:
+                    if payload.get("truncate") is False:
                         # Signal overflow to Fidelis before LocalEmbedder can
                         # truncate. Only Fidelis chooses how to split a turn.
                         prefix = (

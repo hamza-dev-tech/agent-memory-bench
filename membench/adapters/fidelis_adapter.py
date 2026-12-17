@@ -1,4 +1,4 @@
-"""Fidelis 0.2.0 and opt-in 0.3.0rc2: verbatim turns, isolated per-conversation stores.
+"""Fidelis: verbatim turns, isolated per-conversation stores.
 
 The baseline routes embeddings through the benchmark's shared LocalEmbedder;
 the optional recommended track uses local Ollama nomic-embed-text. The
@@ -25,22 +25,17 @@ from .base import Chunk, MemorySystem, SearchResult, timed
 
 
 class FidelisSystem(MemorySystem):
-    key = "fidelis"
-    label = "Fidelis"
-    track = "baseline"
-    version = "0.2.0"
+    # A resumed probe is keyed by system and track, without the version.
+    # Keep 0.3.0 separate from the earlier 0.2.0 and release candidate runs.
+    key = "fidelis030"
+    label = "Fidelis 0.3.0"
+    version = "0.3.0"
 
-    def __init__(self, cfg, track="baseline", *, preview=False):
+    def __init__(self, cfg, track="baseline"):
         self.track = track
         if track not in ("baseline", "recommended"):
             raise ValueError("Unknown Fidelis track")
-        self.preview = preview
-        if preview:
-            # Resume uses (system, track, probe), not the version string.
-            self.key = "fidelisrc2"
-            self.version = "0.3.0rc2"
-            self.label = "Fidelis 0.3.0rc2"
-        self.bridge = SharedOllamaEmbedServer(cfg, strict=preview) if track == "baseline" else None
+        self.bridge = SharedOllamaEmbedServer(cfg) if track == "baseline" else None
         if self.bridge is None:
             self.label += " (recommended config)"
         embeddings = (
@@ -53,17 +48,15 @@ class FidelisSystem(MemorySystem):
             "text, other metadata ignored. Ingest includes lsof ownership checks per turn "
             "and at flush, limiting latency comparisons. Search excludes these checks."
         )
-        if preview:
-            self.config_notes += " Server-side passage indexing, full original turns returned."
-            if self.bridge:
-                self.config_notes += " Bridge checks the shared token limit before embedding."
+        self.config_notes += " Server-side passage indexing, full original turns returned."
+        if self.bridge:
+            self.config_notes += " Bridge checks the shared token limit before embedding."
         self.process = None
         self.directory = None
         self.user_key = None
 
     def setup(self):
-        variable = "FIDELIS_RC2_BENCH_SERVER" if self.preview else "FIDELIS_BENCH_SERVER"
-        self.server = Path(os.environ[variable]).resolve(strict=True)
+        self.server = Path(os.environ["FIDELIS_BENCH_SERVER"]).resolve(strict=True)
         self.root = Path(os.environ["FIDELIS_BENCH_DIR"]).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("FIDELIS_BENCH_DIR must be a directory")
@@ -111,7 +104,7 @@ class FidelisSystem(MemorySystem):
             health = self._request("/health")
             if health.get("version") != self.version or health.get("queued") != 0:
                 raise RuntimeError("Unexpected Fidelis version or queued writes")
-            if not self.preview or not health.get("probe_refreshing"):
+            if not health.get("probe_refreshing"):
                 return health
             if time.monotonic() >= deadline:
                 raise RuntimeError("Fidelis readiness probe timed out")
@@ -135,6 +128,7 @@ class FidelisSystem(MemorySystem):
             {
                 "COGITO_STORE_PATH": str(self.directory / "store"),
                 "FIDELIS_QUEUE_DIR": str(self.directory / "queue"),
+                "MEM0_DIR": str(self.directory / "mem0"),
                 "COGITO_OLLAMA_URL": self.embedding_url,
                 "COGITO_EMBED_MODEL": "membench-shared" if self.bridge else "nomic-embed-text",
                 "ANONYMIZED_TELEMETRY": "False",
@@ -189,12 +183,9 @@ class FidelisSystem(MemorySystem):
 
     def flush(self, user_key):
         self._check(user_key)
-        if self.preview:
-            with self._operation("search"):
-                if self._settled_health().get("status") != "ok":
-                    raise RuntimeError("Fidelis is not ready after ingest")
-        elif self._request("/health").get("queued") != 0:
-            raise RuntimeError("Fidelis has queued writes")
+        with self._operation("search"):
+            if self._settled_health().get("status") != "ok":
+                raise RuntimeError("Fidelis is not ready after ingest")
 
     def search(self, user_key, query, k):
         self._check(user_key)
