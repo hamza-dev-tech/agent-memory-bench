@@ -42,6 +42,9 @@ def build_system(name: str, cfg):
     if name in ("zep", "graphiti"):
         from membench.adapters.zep_adapter import ZepGraphitiSystem
         return ZepGraphitiSystem(cfg)
+    if name == "loom":
+        from membench.adapters.loom_adapter import LoomSystem
+        return LoomSystem(cfg)
     raise SystemExit(f"unknown system: {name}")
 
 
